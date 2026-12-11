@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, globalShortcut, screen, Tray, nativeImage } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, globalShortcut, screen, Tray, nativeImage, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -10,7 +10,7 @@ const CONFIG_PATH = path.join(__dirname, 'config.json');
 const DEFAULT_CONFIG = {
   tiktok: { username: '' },
   overlay: { position: 'center', ttlMs: 6000, custom: false, x: 80, y: 120, scale: 1, width: 340, height: null },
-  soundboard: { key: 'F1', dir: path.join(__dirname, 'sounds'), port: 8080, volume: 0.5, map: {} },
+  soundboard: { key: 'F1', dir: path.join(__dirname, 'sounds'), port: 8080, volume: 0.5, sinkId: '', sinkLabel: '', map: {} },
 };
 
 let config = { ...DEFAULT_CONFIG };
@@ -589,6 +589,13 @@ if (!gotLock) {
 app.whenReady().then(() => {
   config = loadConfig();
 
+  // Izinkan enumerasi device audio + setSinkId (speaker-selection) di renderer.
+  // Selain 'media' dan 'speaker-selection' ditolak.
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback) => {
+    callback(permission === 'media' || permission === 'speaker-selection');
+  });
+  session.defaultSession.setPermissionCheckHandler((wc, permission) => permission === 'media' || permission === 'speaker-selection');
+
   // Daftarkan SEMUA handler DULU sebelum bikin window, biar tidak race condition
   ipcMain.handle('overlay:get-config', () => config);
   ipcMain.handle('overlay:get-lan-ip', () => ({ ip: getLanIP(), port: config.soundboard.port || 8080 }));
@@ -647,6 +654,12 @@ app.whenReady().then(() => {
     if (overlayWin && overlayWin.webContents) {
       overlayWin.webContents.send('sound:volume', { volume: v });
     }
+    return config;
+  });
+  ipcMain.handle('control:set-sink', (e, data) => {
+    config.soundboard.sinkId = String((data && data.id) || '');
+    config.soundboard.sinkLabel = String((data && data.label) || '');
+    saveConfig();
     return config;
   });
   ipcMain.handle('control:set-bind', (e, data) => {

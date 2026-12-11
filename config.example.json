@@ -13,6 +13,8 @@
     "dir": "./sounds",
     "port": 8080,
     "volume": 0.5,
+    "sinkId": "",
+    "sinkLabel": "",
     "map": {
       "F1": "sound-1.mp3"
     }

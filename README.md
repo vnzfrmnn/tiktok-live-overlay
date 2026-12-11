@@ -44,6 +44,15 @@ Salin `config.example.json` jadi `config.json` lalu isi username kamu:
 
 Taruh file di `sounds/` (mapping F1–F9 lewat `map` atau HP), test dari Control / HP (`http://<IP>:8080/`).
 
+## Soundboard masuk ke mic game
+
+Di Control → kartu **Soundboard via HP** → **Output soundboard**, pilih device virtual. Klik **Muat ulang** kalau cable baru dipasang/dicolok.
+
+- **Gratis — VB-CABLE**: install [VB-Audio Cable](https://vb-audio.com/Cable/), restart, pilih `CABLE Input` di app ini. Di game set mic ke `CABLE Output`; di OBS set Mic/Aux ke `CABLE Output`.
+- **VoiceMeeter Banana**: install, set `VoiceMeeter Input` di app ini. Di game set mic ke `VoiceMeeter Output` (B1); di OBS pilih device VoiceMeeter yang sama.
+
+Notif chat tetap bunyi di speaker default. OBS harus capture device virtual yang sama, kalau tidak soundboard tidak terdengar di stream.
+
 ## Halaman HP
 
 - `http://<IP-laptop>:8080/` — Soundboard.

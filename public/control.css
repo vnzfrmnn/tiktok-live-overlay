@@ -251,6 +251,12 @@ code {
 .small { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
 .small b { color: var(--text); font-weight: 600; }
 
+/* Output soundboard (routing ke virtual cable) */
+.sink-row { display: flex; flex-direction: column; gap: 6px; }
+.sink-row .row { align-items: stretch; }
+#sinkSelect { flex: 1; min-width: 0; height: 38px; }
+#sinkRefresh { flex: 0 0 auto; min-height: 38px; padding: 8px 12px; font-size: 12.5px; }
+
 /* Daftar sound */
 .sound-list { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
 .sound-item { display: flex; flex-direction: column; gap: 4px; }

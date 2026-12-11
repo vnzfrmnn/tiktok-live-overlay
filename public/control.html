@@ -96,6 +96,14 @@
           <input id="volSlider" type="range" min="0" max="100" value="50" />
         </div>
         <p class="small">Kecilkan ini kalau soundboard ngejerit di OBS. Game dan musik lain tetap normal.</p>
+        <div id="sinkRow" class="sink-row">
+          <label for="sinkSelect">Output soundboard</label>
+          <div class="row">
+            <select id="sinkSelect"></select>
+            <button id="sinkRefresh" class="btn">Muat ulang</button>
+          </div>
+          <p class="small">Pilih CABLE Input / VoiceMeeter Input biar soundboard ikut masuk ke mic game. Notif chat tetap di speaker.</p>
+        </div>
         <p class="small">HP buka alamat ini (harus Wi-Fi sama):</p>
         <code id="hpUrl">http://...:8080/</code>
         <p class="small">Tekan tombol keybind-nya di keyboard juga bisa. Hotkey darurat: Ctrl+Shift+O (sembunyikan overlay), Ctrl+Shift+Q (quit)</p>

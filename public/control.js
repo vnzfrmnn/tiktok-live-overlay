@@ -19,6 +19,7 @@ if (!api) {
       quit: () => ipcRenderer.invoke('control:quit'),
       setPosition: (pos) => ipcRenderer.invoke('control:set-position', pos),
       setVolume: (v) => ipcRenderer.invoke('control:set-volume', v),
+      setSink: (data) => ipcRenderer.invoke('control:set-sink', data),
       setBind: (data) => ipcRenderer.invoke('control:set-bind', data),
       setXY: (xy) => ipcRenderer.invoke('control:set-xy', xy),
       setDrag: (on) => ipcRenderer.invoke('control:set-drag', on),
@@ -40,6 +41,7 @@ if (!api) {
 let config = null;
 let audioEl = null;
 let notifyAudio = null;
+let currentSinkId = '';
 let notifyEnabled = localStorage.getItem('notifyEnabled') !== '0';
 let lastNotifyAt = 0;
 let lastNotifyKey = '';
@@ -94,6 +96,7 @@ async function init() {
   if (config && config.soundboard && config.soundboard.volume != null) {
     currentVolume = Number(config.soundboard.volume);
   }
+  currentSinkId = (config && config.soundboard && config.soundboard.sinkId) || '';
   const volSlider0 = document.getElementById('volSlider');
   const volVal0 = document.getElementById('volVal');
   if (volSlider0) volSlider0.value = Math.round(currentVolume * 100);
@@ -110,6 +113,7 @@ async function init() {
     updateHpUrl('192.168.x.x', 8080);
   }
   renderSoundList();
+  listAudioOutputs();
 }
 
 function updateHpUrl(ip, port) {
@@ -255,11 +259,61 @@ function toFileUrl(p) {
   return 'file:///' + parts.map((seg) => encodeURIComponent(seg)).join('/');
 }
 
+function supportsSink() {
+  return typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype;
+}
+
+async function listAudioOutputs() {
+  const row = document.getElementById('sinkRow');
+  const select = document.getElementById('sinkSelect');
+  if (!select) return;
+  if (!supportsSink() || !navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+    if (row) row.style.display = 'none';
+    return;
+  }
+  try {
+    let devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
+    // Label device sering kosong sebelum izin media pernah diberikan.
+    // Minta mic sebentar (langsung dimatikan) supaya label keluar, lalu enumerate sekali lagi.
+    if (devices.length && devices.every((d) => !d.label)) {
+      try {
+        const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+        s.getTracks().forEach((t) => t.stop());
+      } catch (e) {}
+      devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
+    }
+    select.innerHTML = '';
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = 'Default (speaker)';
+    select.appendChild(defOpt);
+    devices.forEach((d, i) => {
+      const opt = document.createElement('option');
+      opt.value = d.deviceId;
+      opt.textContent = d.label || `Output ${i + 1}`;
+      select.appendChild(opt);
+    });
+    const exists = devices.some((d) => d.deviceId === currentSinkId);
+    // Sink tersimpan sudah dicabut/dihapus -> balik ke default.
+    if (devices.length && currentSinkId && !exists) {
+      currentSinkId = '';
+      if (api && api.setSink) {
+        try { await api.setSink({ id: '', label: '' }); } catch (e) {}
+      }
+    }
+    select.value = currentSinkId || '';
+    if (row) row.style.display = '';
+  } catch (e) {
+    console.error('[control] gagal membaca daftar output audio:', e);
+  }
+}
+
 function playUrl(url) {
   return new Promise((resolve) => {
     try {
       if (audioEl) { audioEl.pause(); audioEl = null; }
       audioEl = new Audio(url);
+      if (currentSinkId && audioEl.setSinkId) audioEl.setSinkId(currentSinkId).catch(() => {});
       audioEl.volume = 1;
       audioEl.onended = () => resolve(true);
       audioEl.onerror = () => resolve(false);
@@ -341,6 +395,7 @@ if (api) {
       try {
         if (audioEl) { audioEl.pause(); audioEl = null; }
         audioEl = new Audio(url);
+        if (currentSinkId && audioEl.setSinkId) audioEl.setSinkId(currentSinkId).catch(() => {});
         audioEl.volume = currentVolume;
         audioEl.onended = () => resolve(true);
         audioEl.onerror = () => resolve(false);
@@ -485,6 +540,19 @@ if (api) {
       localStorage.setItem('notifyEnabled', notifyEnabled ? '1' : '0');
     });
   }
+
+  // Routing output soundboard (bukan notif chat)
+  const sinkSelect = document.getElementById('sinkSelect');
+  if (sinkSelect) {
+    sinkSelect.addEventListener('change', () => {
+      currentSinkId = sinkSelect.value || '';
+      const opt = sinkSelect.options[sinkSelect.selectedIndex];
+      if (api.setSink) api.setSink({ id: currentSinkId, label: opt ? opt.textContent : '' }).catch(() => {});
+      if (audioEl && audioEl.setSinkId) audioEl.setSinkId(currentSinkId).catch(() => {});
+    });
+  }
+  const sinkRefresh = document.getElementById('sinkRefresh');
+  if (sinkRefresh) sinkRefresh.addEventListener('click', () => { listAudioOutputs(); });
 
   const resetBtn = document.getElementById('resetSize');
   if (resetBtn) {
