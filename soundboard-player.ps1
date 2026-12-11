@@ -5,6 +5,7 @@
 # Protokol stdin (satu baris per perintah):
 #   PLAY|<wavPath>|<deviceMatch>|<monitor 0/1>
 #   WARM|<deviceMatch>|<monitor 0/1>      -> buka handle device lebih awal
+#   STOP|<deviceMatch>|<monitor 0/1>
 #   LIST
 #   QUIT
 #
@@ -12,8 +13,10 @@
 # Kosong = device default Windows.
 # monitor=1 => suara juga diputar ke device default (supaya streamer ikut dengar).
 #
-# Semua WAV yang dikirim app: PCM 16-bit, 48 kHz, stereo. Handle device
-# dibuka sekali lalu dipakai ulang supaya tidak ada delay buka device tiap play.
+# Model: satu worker thread per device (target & monitor). Bunyi baru / STOP
+# menaikkan generation; worker yang sedang main melihat itu lalu me-reset
+# handle-nya sendiri (tidak ada reset dari thread lain), jadi tidak ada race
+# yang bisa memotong bunyi baru.
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
@@ -73,18 +76,16 @@ public class TloWave {
   [DllImport("winmm.dll")] static extern int waveOutReset(IntPtr hwo);
   [DllImport("winmm.dll")] static extern int waveOutClose(IntPtr hwo);
 
-  static readonly object mapLock = new object();
-  static readonly Dictionary<string, object> deviceLocks = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-  static readonly Dictionary<int, IntPtr> handles = new Dictionary<int, IntPtr>();
   static readonly object handleLock = new object();
+  static readonly object engineLock = new object();
+  static readonly Dictionary<int, IntPtr> handles = new Dictionary<int, IntPtr>();
+  static int generation = 0;
 
-  static object LockFor(string key) {
-    lock (mapLock) {
-      object l;
-      if (!deviceLocks.TryGetValue(key, out l)) { l = new object(); deviceLocks[key] = l; }
-      return l;
-    }
-  }
+  // --- job slot: 0 = target (device pilihan), 1 = monitor (device default) ---
+  static readonly object jobsLock = new object();
+  static string tPath, tMatch, mPath;
+  static int tGen, mGen;
+  static bool tHas, mHas, quitFlag, workersStarted;
 
   static WAVEFORMATEX CanonicalFmt() {
     WAVEFORMATEX f = new WAVEFORMATEX();
@@ -144,7 +145,17 @@ public class TloWave {
     }
   }
 
+  static void ResetIfOpen(int deviceIndex) {
+    lock (handleLock) {
+      IntPtr h;
+      if (handles.TryGetValue(deviceIndex, out h) && h != IntPtr.Zero) {
+        try { waveOutReset(h); } catch (Exception) {}
+      }
+    }
+  }
+
   public static void CloseAll() {
+    lock (jobsLock) { quitFlag = true; tHas = false; mHas = false; }
     lock (handleLock) {
       foreach (KeyValuePair<int, IntPtr> kv in handles) {
         try { waveOutReset(kv.Value); } catch (Exception) {}
@@ -154,6 +165,7 @@ public class TloWave {
     }
   }
 
+  // Buka handle tanpa memutar apa pun (menghilangkan delay play pertama).
   public static string Warm(string deviceMatch, bool alsoDefault) {
     var results = new List<string>();
     int idx = FindDevice(deviceMatch);
@@ -204,105 +216,125 @@ public class TloWave {
     return f.wFormatTag == 1 && f.nChannels == 2 && f.nSamplesPerSec == 48000 && f.wBitsPerSample == 16;
   }
 
-  static string PlayOnDevice(int deviceIndex, WAVEFORMATEX fmt, byte[] data) {
-    bool canonical = IsCanonical(fmt);
-    IntPtr hwo;
-    bool temporary = false;
+  static void PlayJob(int slot, string path, string match, int gen) {
+    WAVEFORMATEX fmt;
+    byte[] data;
+    int rr = ReadWav(path, out fmt, out data);
+    if (rr != 0) { Console.WriteLine("[play] wavErr=" + rr); return; }
 
-    if (canonical) {
-      int err;
-      hwo = GetHandle(deviceIndex, out err);
-      if (hwo == IntPtr.Zero) return "openErr=" + err;
-    } else {
-      // Format tak terduga: buka handle sementara (jarang dipakai).
-      uint uid = deviceIndex < 0 ? 0xFFFFFFFFu : (uint)deviceIndex;
-      int r0 = waveOutOpen(out hwo, uid, ref fmt, IntPtr.Zero, IntPtr.Zero, 0);
-      if (r0 != 0) return "openErr=" + r0;
-      temporary = true;
-    }
+    int idx = slot == 0 ? FindDevice(match) : -1;
+    if (idx == -2) { Console.WriteLine("[play] deviceNotFound=" + match); return; }
+    if (gen != Volatile.Read(ref generation)) return;
+
+    bool canonical = IsCanonical(fmt);
+    IntPtr hwo = IntPtr.Zero;
+    IntPtr pData = IntPtr.Zero;
+    IntPtr pHdr = IntPtr.Zero;
+    bool temporary = false;
+    bool natural = false;
 
     try {
-      IntPtr pData = Marshal.AllocHGlobal(data.Length);
-      try {
+      lock (engineLock) {
+        if (gen != Volatile.Read(ref generation)) return;
+        ResetIfOpen(idx); // potong bunyi lama di device ini (hanya worker pemilik device)
+        if (canonical) {
+          int err;
+          hwo = GetHandle(idx, out err);
+          if (hwo == IntPtr.Zero) { Console.WriteLine("[play] openErr=" + err); return; }
+        } else {
+          uint uid = idx < 0 ? 0xFFFFFFFFu : (uint)idx;
+          int r0 = waveOutOpen(out hwo, uid, ref fmt, IntPtr.Zero, IntPtr.Zero, 0);
+          if (r0 != 0) { Console.WriteLine("[play] openErr=" + r0); return; }
+          temporary = true;
+        }
+
+        pData = Marshal.AllocHGlobal(data.Length);
         Marshal.Copy(data, 0, pData, data.Length);
         WAVEHDR hdr = new WAVEHDR();
         hdr.lpData = pData;
         hdr.dwBufferLength = (uint)data.Length;
-        IntPtr pHdr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WAVEHDR)));
-        try {
-          Marshal.StructureToPtr(hdr, pHdr, false);
-          int r = waveOutPrepareHeader(hwo, pHdr, Marshal.SizeOf(typeof(WAVEHDR)));
-          if (r != 0) return "prepareErr=" + r;
-          r = waveOutWrite(hwo, pHdr, Marshal.SizeOf(typeof(WAVEHDR)));
-          if (r != 0) {
-            if (canonical) DropHandle(deviceIndex);
-            return "writeErr=" + r;
-          }
-          Console.WriteLine("[play] start idx=" + deviceIndex + " " + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-          long limit = (long)(data.Length / (double)Math.Max(1, fmt.nAvgBytesPerSec) * 1000) + 4000;
-          var sw = System.Diagnostics.Stopwatch.StartNew();
-          while (sw.ElapsedMilliseconds < limit) {
-            WAVEHDR cur = (WAVEHDR)Marshal.PtrToStructure(pHdr, typeof(WAVEHDR));
-            if ((cur.dwFlags & WHDR_DONE) != 0) break;
-            Thread.Sleep(5);
-          }
-          waveOutUnprepareHeader(hwo, pHdr, Marshal.SizeOf(typeof(WAVEHDR)));
-          return "ok idx=" + deviceIndex;
-        } finally {
-          Marshal.FreeHGlobal(pHdr);
-        }
-      } finally {
-        Marshal.FreeHGlobal(pData);
+        pHdr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WAVEHDR)));
+        Marshal.StructureToPtr(hdr, pHdr, false);
+
+        int r = waveOutPrepareHeader(hwo, pHdr, Marshal.SizeOf(typeof(WAVEHDR)));
+        if (r != 0) { Console.WriteLine("[play] prepareErr=" + r); return; }
+        r = waveOutWrite(hwo, pHdr, Marshal.SizeOf(typeof(WAVEHDR)));
+        if (r != 0) { Console.WriteLine("[play] writeErr=" + r); return; }
+        Console.WriteLine("[play] start idx=" + idx + " " + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
       }
+
+      long limit = (long)(data.Length / (double)Math.Max(1, fmt.nAvgBytesPerSec) * 1000) + 4000;
+      var sw = System.Diagnostics.Stopwatch.StartNew();
+      while (sw.ElapsedMilliseconds < limit) {
+        if (gen != Volatile.Read(ref generation)) break; // ada bunyi baru / STOP
+        WAVEHDR cur = (WAVEHDR)Marshal.PtrToStructure(pHdr, typeof(WAVEHDR));
+        if ((cur.dwFlags & WHDR_DONE) != 0) { natural = true; break; }
+        Thread.Sleep(4);
+      }
+      Console.WriteLine("[play] " + (natural ? "done" : "cut") + " idx=" + idx + " " + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     } finally {
-      if (temporary) {
-        waveOutReset(hwo);
-        waveOutClose(hwo);
+      lock (engineLock) {
+        if (hwo != IntPtr.Zero && pHdr != IntPtr.Zero) {
+          try { waveOutReset(hwo); } catch (Exception) {}
+          try { waveOutUnprepareHeader(hwo, pHdr, Marshal.SizeOf(typeof(WAVEHDR))); } catch (Exception) {}
+        }
+        if (pHdr != IntPtr.Zero) Marshal.FreeHGlobal(pHdr);
+        if (pData != IntPtr.Zero) Marshal.FreeHGlobal(pData);
+        if (temporary && hwo != IntPtr.Zero) {
+          try { waveOutReset(hwo); } catch (Exception) {}
+          try { waveOutClose(hwo); } catch (Exception) {}
+        }
       }
     }
   }
 
-  public static string Play(string path, string deviceMatch, bool alsoDefault) {
-    WAVEFORMATEX fmt;
-    byte[] data;
-    int rr = ReadWav(path, out fmt, out data);
-    if (rr != 0) return "wavErr=" + rr;
-
-    int idx = FindDevice(deviceMatch);
-    if (idx == -2) return "deviceNotFound=" + deviceMatch;
-
-    // Monitor jalan paralel dengan target, bukan setelahnya.
-    string monitorRes = null;
-    Thread mon = null;
-    if (alsoDefault && idx != -1) {
-      mon = new Thread(() => {
-        try { monitorRes = "monitor:" + PlayOnDevice(-1, fmt, data); }
-        catch (Exception ex) { monitorRes = "monitor:err " + ex.Message; }
-      });
-      mon.IsBackground = true;
-      mon.Start();
+  static void WorkerLoop(int slot) {
+    while (true) {
+      string path = null;
+      string match = null;
+      int gen = 0;
+      lock (jobsLock) {
+        if (quitFlag) return;
+        if (slot == 0) {
+          if (tHas) { path = tPath; match = tMatch; gen = tGen; tHas = false; }
+        } else {
+          if (mHas) { path = mPath; gen = mGen; mHas = false; }
+        }
+      }
+      if (path == null) { Thread.Sleep(4); continue; }
+      try { PlayJob(slot, path, slot == 0 ? match : null, gen); }
+      catch (Exception ex) { Console.WriteLine("[play] error " + ex.Message); }
     }
+  }
 
-    string targetRes = "target:" + PlayOnDevice(idx, fmt, data);
-    if (mon != null) { try { mon.Join(); } catch (Exception) {} }
-    return monitorRes == null ? targetRes : targetRes + " | " + monitorRes;
+  static void EnsureWorkers() {
+    lock (jobsLock) {
+      if (workersStarted) return;
+      workersStarted = true;
+      Thread a = new Thread(() => WorkerLoop(0)); a.IsBackground = true; a.Start();
+      Thread b = new Thread(() => WorkerLoop(1)); b.IsBackground = true; b.Start();
+    }
   }
 
   public static void PlayAsync(string path, string deviceMatch, bool alsoDefault) {
-    string key = string.IsNullOrEmpty(deviceMatch) ? "DEFAULT" : deviceMatch.Trim().ToLowerInvariant();
+    int gen = Interlocked.Increment(ref generation);
     Console.WriteLine("[play] recv " + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-    var t = new Thread(() => {
-      try {
-        lock (LockFor(key)) {
-          string res = Play(path, deviceMatch, alsoDefault);
-          Console.WriteLine("[play] done " + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + " " + res + " :: " + System.IO.Path.GetFileName(path));
-        }
-      } catch (Exception ex) {
-        Console.WriteLine("[play] error: " + ex.Message);
-      }
-    });
-    t.IsBackground = true;
-    t.Start();
+    lock (jobsLock) {
+      tPath = path;
+      tMatch = deviceMatch;
+      tGen = gen;
+      tHas = true;
+      if (alsoDefault) { mPath = path; mGen = gen; mHas = true; }
+      else { mHas = false; }
+    }
+    EnsureWorkers();
+  }
+
+  public static void StopAsync(string deviceMatch, bool alsoDefault) {
+    Interlocked.Increment(ref generation);
+    lock (jobsLock) { tHas = false; mHas = false; }
+    Console.WriteLine("[stop] recv " + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    EnsureWorkers();
   }
 
   public static void ListDevices() {
@@ -332,6 +364,13 @@ while ($true) {
     $target = $parts[1]
     $monitor = if ($parts.Count -ge 3) { $parts[2] -eq '1' } else { $false }
     Write-Output ('[warm] ' + [TloWave]::Warm($target, $monitor))
+    continue
+  }
+
+  if ($cmd -eq 'STOP') {
+    $target = if ($parts.Count -ge 2) { $parts[1] } else { '' }
+    $monitor = if ($parts.Count -ge 3) { $parts[2] -eq '1' } else { $true }
+    [TloWave]::StopAsync($target, $monitor)
     continue
   }
 

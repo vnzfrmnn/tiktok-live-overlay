@@ -169,15 +169,39 @@
         min-height: 48px;
         display: flex;
         align-items: center;
-        justify-content: center;
-        text-align: center;
-        padding: 12px 14px;
-        padding-bottom: calc(12px + env(safe-area-inset-bottom));
+        justify-content: space-between;
+        gap: 10px;
+        text-align: left;
+        padding: 10px 14px;
+        padding-bottom: calc(10px + env(safe-area-inset-bottom));
         background: var(--surface);
         border-top: 1px solid var(--line);
         font-size: 14px;
         color: var(--muted);
       }
+      #statusText {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #stopBtn {
+        flex: 0 0 auto;
+        min-height: 44px;
+        min-width: 84px;
+        padding: 0 16px;
+        border: 1px solid #7f2a3a;
+        border-radius: 8px;
+        background: #3a1a22;
+        color: #ffd7de;
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      #stopBtn:hover { border-color: #ff8fa0; }
+      #stopBtn:active { background: #ff8fa0; color: var(--ink); }
+      #stopBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     </style>
   </head>
   <body>
@@ -190,12 +214,16 @@
     </header>
 
     <div id="grid"></div>
-    <div id="status">Memuat suara...</div>
+    <div id="status">
+      <span id="statusText">Memuat suara...</span>
+      <button id="stopBtn" type="button">Stop</button>
+    </div>
 
     <script>
       (function () {
         var grid = document.getElementById('grid');
-        var status = document.getElementById('status');
+        var status = document.getElementById('statusText');
+        var stopBtn = document.getElementById('stopBtn');
         var BASE_KEYS = ['F1','F2','F3','F4','F5','F6','F7','F8','F9','F10','F11','F12'];
         var allSounds = [];
 
@@ -230,6 +258,14 @@
             .then(function () { status.textContent = 'Memutar: ' + key; })
             .catch(function () { status.textContent = 'Sound tidak ditemukan: ' + key; });
         }
+
+        function stopSound() {
+          return fetch('/sound/stop', { method: 'GET' })
+            .then(function (r) { if (!r.ok) throw new Error('stop gagal'); return r.json(); })
+            .then(function () { status.textContent = 'Soundboard dihentikan'; })
+            .catch(function () { status.textContent = 'Gagal menghentikan soundboard'; });
+        }
+        if (stopBtn) stopBtn.addEventListener('click', stopSound);
 
         function bindKey(file, key) {
           return fetch('/bind', {

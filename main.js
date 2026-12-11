@@ -451,6 +451,23 @@ function playSoundByKey(key) {
   }
 }
 
+function stopSoundboard() {
+  const target = String(config.soundboard.sinkLabel || '').split(' (')[0].trim();
+  const monitor = config.soundboard.monitor !== false;
+  const p = ensurePlayer();
+  if (p && p.stdin && !p.stdin.destroyed) {
+    const clean = target.replace(/\|/g, ' ').trim();
+    try {
+      p.stdin.write(`STOP|${clean}|${monitor ? '1' : '0'}\n`);
+      console.log('[soundboard] stop dikirim');
+      return true;
+    } catch (e) {
+      console.warn('[soundboard] gagal kirim stop:', e.message);
+    }
+  }
+  return false;
+}
+
 // FIX: daftarkan SEMUA key di map (F1-F9), bukan cuma satu
 // Pisahkan hotkey soundboard vs hotkey darurat, biar bisa di-re-register tanpa dobel
 let soundKeys = [];
@@ -500,6 +517,9 @@ function registerSoundboard() {
     if (controlWin && controlWin.webContents) {
       controlWin.webContents.send('overlay:drag', { on: now });
     }
+  });
+  globalShortcut.register('CommandOrControl+Shift+X', () => {
+    stopSoundboard();
   });
   globalShortcut.register('CommandOrControl+Shift+Q', () => {
     app.quit();
@@ -583,6 +603,10 @@ function startSoundboardServer() {
           res.end(JSON.stringify({ ok: false, error: String(e) }));
         }
       });
+    } else if (req.method === 'GET' && u.pathname === '/sound/stop') {
+      stopSoundboard();
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true }));
     } else if (req.method === 'GET' && u.pathname.startsWith('/sound/')) {
       const key = decodeURIComponent(u.pathname.slice('/sound/'.length).split('?')[0]);
       const p = resolveSoundPath(key);
@@ -761,6 +785,9 @@ app.whenReady().then(() => {
     const ok = playNativeWav(file, data.target, !!data.monitor);
     setTimeout(() => { try { fs.unlinkSync(file); } catch (err) {} }, 30000);
     return { ok };
+  });
+  ipcMain.handle('soundboard:stop', () => {
+    return { ok: stopSoundboard() };
   });
   ipcMain.handle('control:set-bind', (e, data) => {
     return setSoundKey(data && data.file, data && data.key);

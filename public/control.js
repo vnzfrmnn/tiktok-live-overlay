@@ -22,6 +22,7 @@ if (!api) {
       setSink: (data) => ipcRenderer.invoke('control:set-sink', data),
       setMonitor: (data) => ipcRenderer.invoke('control:set-monitor', data),
       playWav: (data) => ipcRenderer.invoke('soundboard:play-wav', data),
+      stopSound: () => ipcRenderer.invoke('soundboard:stop'),
       setBind: (data) => ipcRenderer.invoke('control:set-bind', data),
       setXY: (xy) => ipcRenderer.invoke('control:set-xy', xy),
       setDrag: (on) => ipcRenderer.invoke('control:set-drag', on),
@@ -674,6 +675,18 @@ if (api) {
     api.onBind(() => { api.getConfig().then((c) => { config = c; renderSoundList(); }).catch(() => {}); });
   }
   updateDragBtn();
+
+  const stopSoundBtn = document.getElementById('stopSound');
+  if (stopSoundBtn) {
+    stopSoundBtn.addEventListener('click', async () => {
+      try {
+        if (audioEl) { audioEl.pause(); audioEl = null; }
+        if (api.stopSound) await api.stopSound();
+        const el = document.getElementById('status');
+        if (el) el.textContent = 'Soundboard dihentikan';
+      } catch (e) {}
+    });
+  }
 
   const notifyToggle = document.getElementById('notifyToggle');
   if (notifyToggle) {

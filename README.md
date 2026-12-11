@@ -9,7 +9,7 @@ Aplikasi desktop (Electron) untuk streamer satu laptop: tampilkan **komentar Tik
 - **Koneksi TikTok Live** pakai [`tiktok-live-connector`](https://github.com/zerodytrash/TikTok-Live-Connector).
 - **Soundboard** dari folder `sounds/` (mp3/wav/ogg/m4a/flac/mp4) via **global keybind** (F1–F9) dan via **HP** (server lokal, buka `http://<IP-laptop>:8080/`).
 - **Volume soundboard terpisah** (0–100%) — tidak mengubah volume sistem Windows, jadi OBS aman.
-- **Control window normal** (bisa minimize) + tray + hotkey darurat `Ctrl+Shift+O`, `Ctrl+Shift+M`, `Ctrl+Shift+D`, `Ctrl+Shift+Q`.
+- **Control window normal** (bisa minimize) + tray + hotkey darurat `Ctrl+Shift+X` (stop sound), `Ctrl+Shift+O`, `Ctrl+Shift+M`, `Ctrl+Shift+D`, `Ctrl+Shift+Q`.
 - Satu instance saja — port 8080 dan hotkey tidak rebutan.
 
 ## Cara menjalankan
@@ -69,11 +69,14 @@ Catatan: `CABLE Input` bisa terkunci oleh app lain (error "device allocated"). K
 
 ## Hotkey
 
+- `Ctrl+Shift+X` — stop soundboard
 - `Ctrl+Shift+O` — tampil/sembunyikan overlay
 - `Ctrl+Shift+M` — minimize/restore Control
 - `Ctrl+Shift+D` — keluar Mode Geser tanpa mouse
 - `Ctrl+Shift+Q` — quit total
 - Kalau stuck: `Ctrl+Shift+Esc` → End Task `electron`.
+
+Klik sound yang sama (atau sound lain) berkali-kali: yang lama langsung **dipotong** dan yang baru diputar, tidak mengantre. Tombol **Stop** ada di Control dan di halaman HP.
 
 ## Struktur
 
