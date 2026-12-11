@@ -97,12 +97,16 @@
         </div>
         <p class="small">Kecilkan ini kalau soundboard ngejerit di OBS. Game dan musik lain tetap normal.</p>
         <div id="sinkRow" class="sink-row">
-          <label for="sinkSelect">Output soundboard</label>
+          <label for="sinkSelect">Output soundboard (ke mic game)</label>
           <div class="row">
             <select id="sinkSelect"></select>
             <button id="sinkRefresh" class="btn">Muat ulang</button>
           </div>
-          <p class="small">Pilih CABLE Input / VoiceMeeter Input biar soundboard ikut masuk ke mic game. Notif chat tetap di speaker.</p>
+          <p class="small">Pilih <b>CABLE In 16ch</b> (atau <b>CABLE Input</b>) supaya soundboard ikut masuk ke mic game. Notif chat tetap di speaker.</p>
+          <label class="check" for="monitorToggle">
+            <input id="monitorToggle" type="checkbox" checked />
+            Dengar soundboard juga di speaker/headphone (monitor)
+          </label>
         </div>
         <p class="small">HP buka alamat ini (harus Wi-Fi sama):</p>
         <code id="hpUrl">http://...:8080/</code>

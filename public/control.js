@@ -20,6 +20,8 @@ if (!api) {
       setPosition: (pos) => ipcRenderer.invoke('control:set-position', pos),
       setVolume: (v) => ipcRenderer.invoke('control:set-volume', v),
       setSink: (data) => ipcRenderer.invoke('control:set-sink', data),
+      setMonitor: (data) => ipcRenderer.invoke('control:set-monitor', data),
+      playWav: (data) => ipcRenderer.invoke('soundboard:play-wav', data),
       setBind: (data) => ipcRenderer.invoke('control:set-bind', data),
       setXY: (xy) => ipcRenderer.invoke('control:set-xy', xy),
       setDrag: (on) => ipcRenderer.invoke('control:set-drag', on),
@@ -42,6 +44,8 @@ let config = null;
 let audioEl = null;
 let notifyAudio = null;
 let currentSinkId = '';
+let currentSinkLabel = '';
+let currentMonitor = true;
 let notifyEnabled = localStorage.getItem('notifyEnabled') !== '0';
 let lastNotifyAt = 0;
 let lastNotifyKey = '';
@@ -97,6 +101,10 @@ async function init() {
     currentVolume = Number(config.soundboard.volume);
   }
   currentSinkId = (config && config.soundboard && config.soundboard.sinkId) || '';
+  currentSinkLabel = (config && config.soundboard && config.soundboard.sinkLabel) || '';
+  currentMonitor = !(config && config.soundboard && config.soundboard.monitor === false);
+  const monitorToggle0 = document.getElementById('monitorToggle');
+  if (monitorToggle0) monitorToggle0.checked = currentMonitor;
   const volSlider0 = document.getElementById('volSlider');
   const volVal0 = document.getElementById('volVal');
   if (volSlider0) volSlider0.value = Math.round(currentVolume * 100);
@@ -294,11 +302,28 @@ async function listAudioOutputs() {
       select.appendChild(opt);
     });
     const exists = devices.some((d) => d.deviceId === currentSinkId);
-    // Sink tersimpan sudah dicabut/dihapus -> balik ke default.
-    if (devices.length && currentSinkId && !exists) {
-      currentSinkId = '';
-      if (api && api.setSink) {
-        try { await api.setSink({ id: '', label: '' }); } catch (e) {}
+    // Sink tersimpan hilang (id device bisa berubah) -> coba cocokkan lewat label dulu,
+    // supaya routing ke cable tidak diam-diam balik ke speaker.
+    if (devices.length && !currentSinkId && currentSinkLabel) {
+      const byLabel = devices.find((d) => d.label === currentSinkLabel);
+      if (byLabel) {
+        currentSinkId = byLabel.deviceId;
+        if (api && api.setSink) {
+          try { await api.setSink({ id: currentSinkId, label: byLabel.label }); } catch (e) {}
+        }
+      }
+    } else if (devices.length && currentSinkId && !exists) {
+      const byLabel = devices.find((d) => d.label === currentSinkLabel);
+      if (byLabel) {
+        currentSinkId = byLabel.deviceId;
+        if (api && api.setSink) {
+          try { await api.setSink({ id: currentSinkId, label: byLabel.label }); } catch (e) {}
+        }
+      } else {
+        currentSinkId = '';
+        if (api && api.setSink) {
+          try { await api.setSink({ id: '', label: '' }); } catch (e) {}
+        }
       }
     }
     select.value = currentSinkId || '';
@@ -313,7 +338,6 @@ function playUrl(url) {
     try {
       if (audioEl) { audioEl.pause(); audioEl = null; }
       audioEl = new Audio(url);
-      if (currentSinkId && audioEl.setSinkId) audioEl.setSinkId(currentSinkId).catch(() => {});
       audioEl.volume = 1;
       audioEl.onended = () => resolve(true);
       audioEl.onerror = () => resolve(false);
@@ -395,7 +419,6 @@ if (api) {
       try {
         if (audioEl) { audioEl.pause(); audioEl = null; }
         audioEl = new Audio(url);
-        if (currentSinkId && audioEl.setSinkId) audioEl.setSinkId(currentSinkId).catch(() => {});
         audioEl.volume = currentVolume;
         audioEl.onended = () => resolve(true);
         audioEl.onerror = () => resolve(false);
@@ -404,14 +427,76 @@ if (api) {
     });
   }
 
+  // Chromium dipakai hanya untuk decode MP3 -> PCM 16-bit (WAV).
+  // Output-nya dikirim ke pemutar native (soundboard-player.ps1) yang
+  // bisa memilih device. setSinkId di Electron ini resolve tapi tidak
+  // benar-benar memindah device, jadi tidak dipakai lagi.
+  function encodeWav(audioBuffer, volume) {
+    const channels = Math.min(2, audioBuffer.numberOfChannels);
+    const frames = audioBuffer.length;
+    const sampleRate = audioBuffer.sampleRate;
+    const bytesPerFrame = channels * 2;
+    const out = new ArrayBuffer(44 + frames * bytesPerFrame);
+    const view = new DataView(out);
+    const w = (offset, str) => { for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i)); };
+    w(0, 'RIFF');
+    view.setUint32(4, 36 + frames * bytesPerFrame, true);
+    w(8, 'WAVE');
+    w(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, channels, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * bytesPerFrame, true);
+    view.setUint16(32, bytesPerFrame, true);
+    view.setUint16(34, 16, true);
+    w(36, 'data');
+    view.setUint32(40, frames * bytesPerFrame, true);
+    const chans = [];
+    for (let c = 0; c < channels; c++) chans.push(audioBuffer.getChannelData(c));
+    const vol = Math.max(0, Math.min(1, Number(volume) || 0));
+    let o = 44;
+    for (let i = 0; i < frames; i++) {
+      for (let c = 0; c < channels; c++) {
+        let s = chans[c][i] * vol;
+        if (s > 1) s = 1; else if (s < -1) s = -1;
+        view.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+        o += 2;
+      }
+    }
+    return new Uint8Array(out);
+  }
+
+  async function playUrlNative(url) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const raw = await res.arrayBuffer();
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new Ctx();
+    let decoded;
+    try {
+      decoded = await ctx.decodeAudioData(raw);
+    } finally {
+      try { await ctx.close(); } catch (e) {}
+    }
+    const wav = encodeWav(decoded, currentVolume);
+    // Pemutar native mencocokkan potongan nama device waveOut (tanpa "(...)").
+    const target = String(currentSinkLabel || '').split(' (')[0].trim();
+    const r = await api.playWav({ bytes: wav, target, monitor: currentMonitor });
+    if (!r || !r.ok) throw new Error((r && r.error) || 'native-failed');
+    return true;
+  }
+
   api.onSoundPlay(async (payload) => {
     const key = (payload && payload.key) ? payload.key : 'sound';
     const el = document.getElementById('status');
     if (el) el.textContent = `Playing: ${key}`;
     console.log('[audio] play:', key);
-    // Backup: coba putar via HTTP di Control juga (klik tombol = user gesture, jadi pasti diizinkan)
-    // Sistem Windows tetap yang utama di main, ini cadangan kalau sistem gagal.
-    if (payload && payload.url) {
+    if (!payload || !payload.url) return;
+    try {
+      await playUrlNative(payload.url);
+    } catch (e) {
+      console.warn('[audio] native gagal, fallback HTMLAudio:', e.message);
       await playUrlLocal(payload.url);
     }
   });
@@ -548,11 +633,20 @@ if (api) {
       currentSinkId = sinkSelect.value || '';
       const opt = sinkSelect.options[sinkSelect.selectedIndex];
       if (api.setSink) api.setSink({ id: currentSinkId, label: opt ? opt.textContent : '' }).catch(() => {});
-      if (audioEl && audioEl.setSinkId) audioEl.setSinkId(currentSinkId).catch(() => {});
+      currentSinkLabel = opt ? opt.textContent : '';
     });
   }
   const sinkRefresh = document.getElementById('sinkRefresh');
   if (sinkRefresh) sinkRefresh.addEventListener('click', () => { listAudioOutputs(); });
+
+  const monitorToggle = document.getElementById('monitorToggle');
+  if (monitorToggle) {
+    monitorToggle.checked = currentMonitor;
+    monitorToggle.addEventListener('change', () => {
+      currentMonitor = monitorToggle.checked;
+      if (api.setMonitor) api.setMonitor({ monitor: currentMonitor }).catch(() => {});
+    });
+  }
 
   const resetBtn = document.getElementById('resetSize');
   if (resetBtn) {

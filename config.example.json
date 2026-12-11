@@ -15,6 +15,7 @@
     "volume": 0.5,
     "sinkId": "",
     "sinkLabel": "",
+    "monitor": true,
     "map": {
       "F1": "sound-1.mp3"
     }

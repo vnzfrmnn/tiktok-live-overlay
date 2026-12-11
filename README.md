@@ -46,12 +46,20 @@ Taruh file di `sounds/` (mapping F1–F9 lewat `map` atau HP), test dari Control
 
 ## Soundboard masuk ke mic game
 
-Di Control → kartu **Soundboard via HP** → **Output soundboard**, pilih device virtual. Klik **Muat ulang** kalau cable baru dipasang/dicolok.
+App memutar soundboard lewat pemutar native Windows (`soundboard-player.ps1`), bukan `setSinkId` Chromium — di Electron versi ini `setSinkId` resolve tanpa benar-benar memindah device. Di Control → kartu **Soundboard via HP** → **Output soundboard**, pilih device virtual lalu klik **Muat ulang** kalau cable baru dipasang.
 
-- **Gratis — VB-CABLE**: install [VB-Audio Cable](https://vb-audio.com/Cable/), restart, pilih `CABLE Input` di app ini. Di game set mic ke `CABLE Output`; di OBS set Mic/Aux ke `CABLE Output`.
+- **Gratis — VB-CABLE**: install [VB-Audio Cable](https://vb-audio.com/Cable/), restart. Pilih `CABLE In 16ch` di app ini (kalau tidak ada, `CABLE Input`).
 - **VoiceMeeter Banana**: install, set `VoiceMeeter Input` di app ini. Di game set mic ke `VoiceMeeter Output` (B1); di OBS pilih device VoiceMeeter yang sama.
 
-Notif chat tetap bunyi di speaker default. OBS harus capture device virtual yang sama, kalau tidak soundboard tidak terdengar di stream.
+Supaya **suara mic kamu** juga ikut masuk cable:
+
+1. `Win+R` → `mmsys.cpl` → tab **Recording** → mic yang dipakai → **Properties** → tab **Listen** → centang **Listen to this device** → playback = `CABLE In 16ch` (atau `CABLE Input`) → Apply.
+2. Game (Roblox, Minecraft, Discord, dll) → **microphone = `CABLE Output`**. Speaker tetap headphone/speaker.
+3. Centang **Dengar soundboard juga di speaker/headphone (monitor)** di Control kalau mau ikut dengar sendiri; notif chat selalu di speaker default.
+
+Untuk OBS: tambah **Audio Input Capture = `CABLE Output`** — satu device itu sudah berisi mic + soundboard.
+
+Catatan: `CABLE Input` bisa terkunci oleh app lain (error "device allocated"). Kalau soundboard tidak bunyi, pakai `CABLE In 16ch` — sama-sama masuk ke `CABLE Output`.
 
 ## Halaman HP
 

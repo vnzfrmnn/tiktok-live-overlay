@@ -10,7 +10,7 @@ const CONFIG_PATH = path.join(__dirname, 'config.json');
 const DEFAULT_CONFIG = {
   tiktok: { username: '' },
   overlay: { position: 'center', ttlMs: 6000, custom: false, x: 80, y: 120, scale: 1, width: 340, height: null },
-  soundboard: { key: 'F1', dir: path.join(__dirname, 'sounds'), port: 8080, volume: 0.5, sinkId: '', sinkLabel: '', map: {} },
+  soundboard: { key: 'F1', dir: path.join(__dirname, 'sounds'), port: 8080, volume: 0.5, sinkId: '', sinkLabel: '', monitor: true, map: {} },
 };
 
 let config = { ...DEFAULT_CONFIG };
@@ -172,6 +172,7 @@ function createControlWindow() {
       nodeIntegration: true,
       spellcheck: false,
       sandbox: false,
+      backgroundThrottling: false,
       autoplayPolicy: 'no-user-gesture-required',
     },
   });
@@ -354,6 +355,67 @@ function playSoundSystem(soundPath) {
   if (child.stderr) child.stderr.on('data', (d) => { out += d; });
   child.on('error', (e) => console.warn('[soundboard] system play spawn gagal:', e.message));
   child.on('close', () => { if (out) console.log(out.trim()); });
+}
+
+// ============================================================
+// Pemutar soundboard native (soundboard-player.ps1)
+// Alasan: Chromium/Electron di mesin ini melaporkan setSinkId sukses
+// tapi audio tetap keluar di device default, jadi routing lewat
+// renderer tidak bisa diandalkan. MP3 tetap di-decode Chromium,
+// lalu PCM dikirim ke pemutar native yang bisa memilih device.
+// ============================================================
+let playerProc = null;
+
+function getPlayerScript() {
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, 'app.asar.unpacked', 'soundboard-player.ps1');
+  }
+  return path.join(__dirname, 'soundboard-player.ps1');
+}
+
+function ensurePlayer() {
+  if (playerProc && !playerProc.killed && playerProc.stdin && !playerProc.stdin.destroyed) return playerProc;
+  const script = getPlayerScript();
+  if (!fs.existsSync(script)) {
+    console.warn('[soundboard] skrip pemutar tidak ditemukan:', script);
+    return null;
+  }
+  playerProc = spawn('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], {
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  if (playerProc.stdout) playerProc.stdout.on('data', (d) => console.log('[soundboard-player]', String(d).trim()));
+  if (playerProc.stderr) playerProc.stderr.on('data', (d) => console.warn('[soundboard-player]', String(d).trim()));
+  playerProc.on('exit', (code) => { console.log('[soundboard-player] exit', code); playerProc = null; });
+  playerProc.on('error', (e) => { console.warn('[soundboard-player] spawn gagal:', e.message); playerProc = null; });
+  return playerProc;
+}
+
+function playNativeWav(wavPath, target, monitor) {
+  const p = ensurePlayer();
+  if (!p || !p.stdin || p.stdin.destroyed) {
+    console.warn('[soundboard] pemutar native tidak siap');
+    return false;
+  }
+  const clean = String(target || '').replace(/\|/g, ' ').trim();
+  const line = `PLAY|${wavPath}|${clean}|${monitor ? '1' : '0'}`;
+  try {
+    p.stdin.write(line + '\n');
+    return true;
+  } catch (e) {
+    console.warn('[soundboard] gagal kirim ke pemutar native:', e.message);
+    return false;
+  }
+}
+
+function stopPlayer() {
+  if (playerProc && playerProc.stdin && !playerProc.stdin.destroyed) {
+    try { playerProc.stdin.write('QUIT\n'); } catch (e) {}
+  }
+  if (playerProc) {
+    try { playerProc.kill(); } catch (e) {}
+    playerProc = null;
+  }
 }
 
 function playSoundByKey(key) {
@@ -662,6 +724,26 @@ app.whenReady().then(() => {
     saveConfig();
     return config;
   });
+  ipcMain.handle('control:set-monitor', (e, data) => {
+    config.soundboard.monitor = !!(data && data.monitor);
+    saveConfig();
+    return config;
+  });
+  ipcMain.handle('soundboard:play-wav', (e, data) => {
+    const bytes = data && data.bytes;
+    if (!bytes) return { ok: false, error: 'no-data' };
+    const buf = Buffer.from(bytes);
+    const file = path.join(os.tmpdir(), `tlo-sb-${Date.now()}-${Math.random().toString(16).slice(2)}.wav`);
+    try {
+      fs.writeFileSync(file, buf);
+    } catch (err) {
+      console.warn('[soundboard] gagal tulis wav temp:', err.message);
+      return { ok: false, error: 'write-failed' };
+    }
+    const ok = playNativeWav(file, data.target, !!data.monitor);
+    setTimeout(() => { try { fs.unlinkSync(file); } catch (err) {} }, 30000);
+    return { ok };
+  });
   ipcMain.handle('control:set-bind', (e, data) => {
     return setSoundKey(data && data.file, data && data.key);
   });
@@ -722,6 +804,9 @@ app.whenReady().then(() => {
   startTikTok();
   registerSoundboard();
   startSoundboardServer();
+
+  // Panaskan pemutar native supaya suara pertama tidak telat (Add-Type compile).
+  setTimeout(() => { try { ensurePlayer(); } catch (e) {} }, 1200);
 });
 
 app.on('will-quit', () => {
@@ -732,6 +817,7 @@ app.on('will-quit', () => {
     try { tiktokConnection.disconnect(); } catch (e) {}
   }
   stopSoundboardServer();
+  stopPlayer();
 });
 
 app.on('window-all-closed', () => {

@@ -26,5 +26,10 @@
   "devDependencies": {
     "electron": "^38.8.6",
     "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "asarUnpack": [
+      "soundboard-player.ps1"
+    ]
   }
 }

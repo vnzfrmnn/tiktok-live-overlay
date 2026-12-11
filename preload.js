@@ -27,6 +27,8 @@ function buildApi() {
     setSize: (sz) => ipcRenderer.invoke('control:set-size', sz),
     setVolume: (v) => ipcRenderer.invoke('control:set-volume', v),
     setSink: (data) => ipcRenderer.invoke('control:set-sink', data),
+    setMonitor: (data) => ipcRenderer.invoke('control:set-monitor', data),
+    playWav: (data) => ipcRenderer.invoke('soundboard:play-wav', data),
     setBind: (data) => ipcRenderer.invoke('control:set-bind', data),
     setUsername: (u) => ipcRenderer.invoke('control:set-username', u),
     playKey: (k) => ipcRenderer.invoke('control:play-key', k),
