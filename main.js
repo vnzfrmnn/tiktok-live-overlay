@@ -10,7 +10,7 @@ const CONFIG_PATH = path.join(__dirname, 'config.json');
 const DEFAULT_CONFIG = {
   tiktok: { username: '' },
   overlay: { position: 'center', ttlMs: 6000, custom: false, x: 80, y: 120, scale: 1, width: 340, height: null },
-  soundboard: { key: 'F1', dir: path.join(__dirname, 'sounds'), port: 8080, volume: 0.5, sinkId: '', sinkLabel: '', monitor: true, map: {} },
+  soundboard: { key: 'F1', dir: path.join(__dirname, 'sounds'), port: 8080, volume: 0.5, sinkId: '', sinkLabel: '', monitor: true, monitorLabel: '', map: {} },
 };
 
 let config = { ...DEFAULT_CONFIG };
@@ -391,14 +391,15 @@ function ensurePlayer() {
   return playerProc;
 }
 
-function playNativeWav(wavPath, target, monitor) {
+function playNativeWav(wavPath, target, monitor, monitorTarget) {
   const p = ensurePlayer();
   if (!p || !p.stdin || p.stdin.destroyed) {
     console.warn('[soundboard] pemutar native tidak siap');
     return false;
   }
   const clean = String(target || '').replace(/\|/g, ' ').trim();
-  const line = `PLAY|${wavPath}|${clean}|${monitor ? '1' : '0'}`;
+  const monMatch = String(monitorTarget || '').replace(/\|/g, ' ').trim();
+  const line = `PLAY|${wavPath}|${clean}|${monitor ? '1' : '0'}|${monMatch}`;
   try {
     p.stdin.write(line + '\n');
     console.log('[soundboard] native send', Date.now());
@@ -409,12 +410,13 @@ function playNativeWav(wavPath, target, monitor) {
   }
 }
 
-function warmPlayer(target, monitor) {
+function warmPlayer(target, monitor, monitorTarget) {
   const p = ensurePlayer();
   if (!p || !p.stdin || p.stdin.destroyed) return false;
   const clean = String(target || '').replace(/\|/g, ' ').trim();
+  const monMatch = String(monitorTarget || '').replace(/\|/g, ' ').trim();
   try {
-    p.stdin.write(`WARM|${clean}|${monitor ? '1' : '0'}\n`);
+    p.stdin.write(`WARM|${clean}|${monitor ? '1' : '0'}|${monMatch}\n`);
     return true;
   } catch (e) {
     return false;
@@ -760,18 +762,27 @@ app.whenReady().then(() => {
     config.soundboard.sinkLabel = String((data && data.label) || '');
     saveConfig();
     const target = String(config.soundboard.sinkLabel || '').split(' (')[0].trim();
-    warmPlayer(target, config.soundboard.monitor !== false);
+    const monTarget = String(config.soundboard.monitorLabel || '').split(' (')[0].trim();
+    warmPlayer(target, config.soundboard.monitor !== false, monTarget);
     return config;
   });
   ipcMain.handle('control:set-monitor', (e, data) => {
     config.soundboard.monitor = !!(data && data.monitor);
     saveConfig();
     const target = String(config.soundboard.sinkLabel || '').split(' (')[0].trim();
-    warmPlayer(target, config.soundboard.monitor);
+    const monTarget = String(config.soundboard.monitorLabel || '').split(' (')[0].trim();
+    warmPlayer(target, config.soundboard.monitor, monTarget);
+    return config;
+  });
+  ipcMain.handle('control:set-monitor-label', (e, data) => {
+    config.soundboard.monitorLabel = String((data && data.label) || '');
+    saveConfig();
+    const target = String(config.soundboard.sinkLabel || '').split(' (')[0].trim();
+    const monTarget = String(config.soundboard.monitorLabel || '').split(' (')[0].trim();
+    warmPlayer(target, config.soundboard.monitor !== false, monTarget);
     return config;
   });
   ipcMain.handle('soundboard:play-wav', (e, data) => {
-    console.log('[soundboard] ipc masuk', Date.now());
     const bytes = data && data.bytes;
     if (!bytes) return { ok: false, error: 'no-data' };
     const buf = Buffer.from(bytes);
@@ -782,7 +793,7 @@ app.whenReady().then(() => {
       console.warn('[soundboard] gagal tulis wav temp:', err.message);
       return { ok: false, error: 'write-failed' };
     }
-    const ok = playNativeWav(file, data.target, !!data.monitor);
+    const ok = playNativeWav(file, data.target, !!data.monitor, data.monitorTarget);
     setTimeout(() => { try { fs.unlinkSync(file); } catch (err) {} }, 30000);
     return { ok };
   });
@@ -855,7 +866,8 @@ app.whenReady().then(() => {
   setTimeout(() => {
     try {
       const target = String(config.soundboard.sinkLabel || '').split(' (')[0].trim();
-      warmPlayer(target, config.soundboard.monitor !== false);
+      const monTarget = String(config.soundboard.monitorLabel || '').split(' (')[0].trim();
+      warmPlayer(target, config.soundboard.monitor !== false, monTarget);
     } catch (e) {}
   }, 1200);
 });

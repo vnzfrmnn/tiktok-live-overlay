@@ -55,7 +55,7 @@ Supaya **suara mic kamu** juga ikut masuk cable:
 
 1. `Win+R` → `mmsys.cpl` → tab **Recording** → mic yang dipakai → **Properties** → tab **Listen** → centang **Listen to this device** → playback = `CABLE In 16ch` (atau `CABLE Input`) → Apply.
 2. Game (Roblox, Minecraft, Discord, dll) → **microphone = `CABLE Output`**. Speaker tetap headphone/speaker.
-3. Centang **Dengar soundboard juga di speaker/headphone (monitor)** di Control kalau mau ikut dengar sendiri; notif chat selalu di speaker default.
+3. Centang **Dengar soundboard juga di speaker/headphone (monitor)** di Control kalau mau ikut dengar sendiri, lalu pilih device-nya di **Monitor ke device mana** (mis. `Headphones`). Monitor tidak mengubah suara game/OBS — hanya suara soundboard buat telingamu. Notif chat selalu di device default Windows.
 
 Untuk OBS: tambah **Audio Input Capture = `CABLE Output`** — satu device itu sudah berisi mic + soundboard.
 

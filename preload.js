@@ -28,6 +28,7 @@ function buildApi() {
     setVolume: (v) => ipcRenderer.invoke('control:set-volume', v),
     setSink: (data) => ipcRenderer.invoke('control:set-sink', data),
     setMonitor: (data) => ipcRenderer.invoke('control:set-monitor', data),
+    setMonitorLabel: (data) => ipcRenderer.invoke('control:set-monitor-label', data),
     playWav: (data) => ipcRenderer.invoke('soundboard:play-wav', data),
     stopSound: () => ipcRenderer.invoke('soundboard:stop'),
     setBind: (data) => ipcRenderer.invoke('control:set-bind', data),

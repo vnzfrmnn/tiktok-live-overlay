@@ -83,7 +83,7 @@ public class TloWave {
 
   // --- job slot: 0 = target (device pilihan), 1 = monitor (device default) ---
   static readonly object jobsLock = new object();
-  static string tPath, tMatch, mPath;
+  static string tPath, tMatch, mPath, mMatch;
   static int tGen, mGen;
   static bool tHas, mHas, quitFlag, workersStarted;
 
@@ -166,16 +166,19 @@ public class TloWave {
   }
 
   // Buka handle tanpa memutar apa pun (menghilangkan delay play pertama).
-  public static string Warm(string deviceMatch, bool alsoDefault) {
+  // monitorMatch: null = tanpa monitor, '' = device default Windows, selain itu potongan nama device.
+  public static string Warm(string deviceMatch, string monitorMatch) {
     var results = new List<string>();
     int idx = FindDevice(deviceMatch);
     if (idx == -2) return "deviceNotFound=" + deviceMatch;
     int err;
     IntPtr h = GetHandle(idx, out err);
     results.Add("target:" + (h == IntPtr.Zero ? "openErr=" + err : "ok idx=" + idx));
-    if (alsoDefault && idx != -1) {
-      IntPtr h2 = GetHandle(-1, out err);
-      results.Add("monitor:" + (h2 == IntPtr.Zero ? "openErr=" + err : "ok"));
+    if (monitorMatch != null) {
+      int midx = FindDevice(monitorMatch);
+      if (midx == -2) midx = -1;
+      IntPtr h2 = GetHandle(midx, out err);
+      results.Add("monitor:" + (h2 == IntPtr.Zero ? "openErr=" + err : "ok idx=" + midx));
     }
     return string.Join(" | ", results.ToArray());
   }
@@ -222,7 +225,8 @@ public class TloWave {
     int rr = ReadWav(path, out fmt, out data);
     if (rr != 0) { Console.WriteLine("[play] wavErr=" + rr); return; }
 
-    int idx = slot == 0 ? FindDevice(match) : -1;
+    int idx = FindDevice(match);
+    if (idx == -2 && slot == 1) idx = -1; // monitor: kalau device tak ketemu, pakai default
     if (idx == -2) { Console.WriteLine("[play] deviceNotFound=" + match); return; }
     if (gen != Volatile.Read(ref generation)) return;
 
@@ -298,11 +302,11 @@ public class TloWave {
         if (slot == 0) {
           if (tHas) { path = tPath; match = tMatch; gen = tGen; tHas = false; }
         } else {
-          if (mHas) { path = mPath; gen = mGen; mHas = false; }
+          if (mHas) { path = mPath; match = mMatch; gen = mGen; mHas = false; }
         }
       }
       if (path == null) { Thread.Sleep(4); continue; }
-      try { PlayJob(slot, path, slot == 0 ? match : null, gen); }
+      try { PlayJob(slot, path, match, gen); }
       catch (Exception ex) { Console.WriteLine("[play] error " + ex.Message); }
     }
   }
@@ -316,7 +320,7 @@ public class TloWave {
     }
   }
 
-  public static void PlayAsync(string path, string deviceMatch, bool alsoDefault) {
+  public static void PlayAsync(string path, string deviceMatch, string monitorMatch) {
     int gen = Interlocked.Increment(ref generation);
     Console.WriteLine("[play] recv " + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     lock (jobsLock) {
@@ -324,7 +328,7 @@ public class TloWave {
       tMatch = deviceMatch;
       tGen = gen;
       tHas = true;
-      if (alsoDefault) { mPath = path; mGen = gen; mHas = true; }
+      if (monitorMatch != null) { mPath = path; mMatch = monitorMatch; mGen = gen; mHas = true; }
       else { mHas = false; }
     }
     EnsureWorkers();
@@ -362,8 +366,10 @@ while ($true) {
 
   if ($cmd -eq 'WARM' -and $parts.Count -ge 2) {
     $target = $parts[1]
-    $monitor = if ($parts.Count -ge 3) { $parts[2] -eq '1' } else { $false }
-    Write-Output ('[warm] ' + [TloWave]::Warm($target, $monitor))
+    $monitorOn = if ($parts.Count -ge 3) { $parts[2] -eq '1' } else { $false }
+    $monitorMatch = if ($parts.Count -ge 4) { $parts[3] } else { '' }
+    $mm = if ($monitorOn) { $monitorMatch } else { $null }
+    Write-Output ('[warm] ' + [TloWave]::Warm($target, $mm))
     continue
   }
 
@@ -381,13 +387,15 @@ while ($true) {
 
   $wavPath = $parts[1]
   $target = if ($parts.Count -ge 3) { $parts[2] } else { '' }
-  $monitor = if ($parts.Count -ge 4) { $parts[3] -eq '1' } else { $false }
+  $monitorOn = if ($parts.Count -ge 4) { $parts[3] -eq '1' } else { $false }
+  $monitorMatch = if ($parts.Count -ge 5) { $parts[4] } else { '' }
+  $mm = if ($monitorOn) { $monitorMatch } else { $null }
 
   if (-not (Test-Path -LiteralPath $wavPath)) {
     Write-Output ('[play] file tidak ada: ' + $wavPath)
     continue
   }
-  [TloWave]::PlayAsync($wavPath, $target, $monitor)
+  [TloWave]::PlayAsync($wavPath, $target, $mm)
 }
 
 [TloWave]::CloseAll()

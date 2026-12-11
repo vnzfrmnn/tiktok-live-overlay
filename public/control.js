@@ -21,6 +21,7 @@ if (!api) {
       setVolume: (v) => ipcRenderer.invoke('control:set-volume', v),
       setSink: (data) => ipcRenderer.invoke('control:set-sink', data),
       setMonitor: (data) => ipcRenderer.invoke('control:set-monitor', data),
+      setMonitorLabel: (data) => ipcRenderer.invoke('control:set-monitor-label', data),
       playWav: (data) => ipcRenderer.invoke('soundboard:play-wav', data),
       stopSound: () => ipcRenderer.invoke('soundboard:stop'),
       setBind: (data) => ipcRenderer.invoke('control:set-bind', data),
@@ -47,6 +48,7 @@ let notifyAudio = null;
 let currentSinkId = '';
 let currentSinkLabel = '';
 let currentMonitor = true;
+let currentMonitorLabel = '';
 let notifyEnabled = localStorage.getItem('notifyEnabled') !== '0';
 let lastNotifyAt = 0;
 let lastNotifyKey = '';
@@ -104,6 +106,7 @@ async function init() {
   currentSinkId = (config && config.soundboard && config.soundboard.sinkId) || '';
   currentSinkLabel = (config && config.soundboard && config.soundboard.sinkLabel) || '';
   currentMonitor = !(config && config.soundboard && config.soundboard.monitor === false);
+  currentMonitorLabel = (config && config.soundboard && config.soundboard.monitorLabel) || '';
   const monitorToggle0 = document.getElementById('monitorToggle');
   if (monitorToggle0) monitorToggle0.checked = currentMonitor;
   const volSlider0 = document.getElementById('volSlider');
@@ -329,6 +332,26 @@ async function listAudioOutputs() {
       }
     }
     select.value = currentSinkId || '';
+
+    // Dropdown monitor: device yang kamu dengar sendiri (bisa headphone),
+    // terpisah dari output yang masuk ke mic game.
+    const monSelect = document.getElementById('monitorSelect');
+    if (monSelect) {
+      monSelect.innerHTML = '';
+      const defMon = document.createElement('option');
+      defMon.value = '';
+      defMon.textContent = 'Ikut default Windows (speaker/headphone aktif)';
+      monSelect.appendChild(defMon);
+      devices.forEach((d, i) => {
+        const opt = document.createElement('option');
+        opt.value = d.label || `Output ${i + 1}`;
+        opt.textContent = d.label || `Output ${i + 1}`;
+        monSelect.appendChild(opt);
+      });
+      const hasMon = devices.some((d) => d.label === currentMonitorLabel);
+      if (!hasMon) currentMonitorLabel = '';
+      monSelect.value = currentMonitorLabel;
+    }
     if (row) row.style.display = '';
   } catch (e) {
     console.error('[control] gagal membaca daftar output audio:', e);
@@ -537,8 +560,9 @@ if (api) {
     const wav = getWav(url, decoded);
     // Pemutar native mencocokkan potongan nama device waveOut (tanpa "(...)").
     const target = String(currentSinkLabel || '').split(' (')[0].trim();
+    const monitorTarget = String(currentMonitorLabel || '').split(' (')[0].trim();
     const t2 = performance.now();
-    const r = await api.playWav({ bytes: wav, target, monitor: currentMonitor });
+    const r = await api.playWav({ bytes: wav, target, monitor: currentMonitor, monitorTarget });
     const t3 = performance.now();
     console.log(`[audio] timing fetch/decode=${(t1 - t0).toFixed(0)}ms encode=${(t2 - t1).toFixed(0)}ms ipc=${(t3 - t2).toFixed(0)}ms`);
     if (!r || !r.ok) throw new Error((r && r.error) || 'native-failed');
@@ -716,6 +740,14 @@ if (api) {
     monitorToggle.addEventListener('change', () => {
       currentMonitor = monitorToggle.checked;
       if (api.setMonitor) api.setMonitor({ monitor: currentMonitor }).catch(() => {});
+    });
+  }
+
+  const monitorSelect = document.getElementById('monitorSelect');
+  if (monitorSelect) {
+    monitorSelect.addEventListener('change', () => {
+      currentMonitorLabel = monitorSelect.value || '';
+      if (api.setMonitorLabel) api.setMonitorLabel({ label: currentMonitorLabel }).catch(() => {});
     });
   }
 
