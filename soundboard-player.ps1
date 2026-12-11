@@ -4,11 +4,16 @@
 #
 # Protokol stdin (satu baris per perintah):
 #   PLAY|<wavPath>|<deviceMatch>|<monitor 0/1>
+#   WARM|<deviceMatch>|<monitor 0/1>      -> buka handle device lebih awal
+#   LIST
 #   QUIT
 #
 # deviceMatch = potongan nama device waveOut (case-insensitive), mis. "CABLE In 16ch".
 # Kosong = device default Windows.
 # monitor=1 => suara juga diputar ke device default (supaya streamer ikut dengar).
+#
+# Semua WAV yang dikirim app: PCM 16-bit, 48 kHz, stereo. Handle device
+# dibuka sekali lalu dipakai ulang supaya tidak ada delay buka device tiap play.
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
@@ -70,6 +75,8 @@ public class TloWave {
 
   static readonly object mapLock = new object();
   static readonly Dictionary<string, object> deviceLocks = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+  static readonly Dictionary<int, IntPtr> handles = new Dictionary<int, IntPtr>();
+  static readonly object handleLock = new object();
 
   static object LockFor(string key) {
     lock (mapLock) {
@@ -77,6 +84,18 @@ public class TloWave {
       if (!deviceLocks.TryGetValue(key, out l)) { l = new object(); deviceLocks[key] = l; }
       return l;
     }
+  }
+
+  static WAVEFORMATEX CanonicalFmt() {
+    WAVEFORMATEX f = new WAVEFORMATEX();
+    f.wFormatTag = 1;
+    f.nChannels = 2;
+    f.nSamplesPerSec = 48000;
+    f.wBitsPerSample = 16;
+    f.nBlockAlign = (ushort)(f.nChannels * f.wBitsPerSample / 8);
+    f.nAvgBytesPerSec = f.nSamplesPerSec * f.nBlockAlign;
+    f.cbSize = 0;
+    return f;
   }
 
   public static List<string> DeviceNames() {
@@ -97,6 +116,56 @@ public class TloWave {
       if (names[i].IndexOf(match, StringComparison.OrdinalIgnoreCase) >= 0) return i;
     }
     return -2;
+  }
+
+  static IntPtr GetHandle(int deviceIndex, out int err) {
+    err = 0;
+    lock (handleLock) {
+      IntPtr h;
+      if (handles.TryGetValue(deviceIndex, out h) && h != IntPtr.Zero) return h;
+      WAVEFORMATEX fmt = CanonicalFmt();
+      uint uid = deviceIndex < 0 ? 0xFFFFFFFFu : (uint)deviceIndex;
+      IntPtr hwo;
+      int r = waveOutOpen(out hwo, uid, ref fmt, IntPtr.Zero, IntPtr.Zero, 0);
+      if (r != 0) { err = r; return IntPtr.Zero; }
+      handles[deviceIndex] = hwo;
+      return hwo;
+    }
+  }
+
+  static void DropHandle(int deviceIndex) {
+    lock (handleLock) {
+      IntPtr h;
+      if (handles.TryGetValue(deviceIndex, out h)) {
+        try { waveOutReset(h); } catch (Exception) {}
+        try { waveOutClose(h); } catch (Exception) {}
+        handles.Remove(deviceIndex);
+      }
+    }
+  }
+
+  public static void CloseAll() {
+    lock (handleLock) {
+      foreach (KeyValuePair<int, IntPtr> kv in handles) {
+        try { waveOutReset(kv.Value); } catch (Exception) {}
+        try { waveOutClose(kv.Value); } catch (Exception) {}
+      }
+      handles.Clear();
+    }
+  }
+
+  public static string Warm(string deviceMatch, bool alsoDefault) {
+    var results = new List<string>();
+    int idx = FindDevice(deviceMatch);
+    if (idx == -2) return "deviceNotFound=" + deviceMatch;
+    int err;
+    IntPtr h = GetHandle(idx, out err);
+    results.Add("target:" + (h == IntPtr.Zero ? "openErr=" + err : "ok idx=" + idx));
+    if (alsoDefault && idx != -1) {
+      IntPtr h2 = GetHandle(-1, out err);
+      results.Add("monitor:" + (h2 == IntPtr.Zero ? "openErr=" + err : "ok"));
+    }
+    return string.Join(" | ", results.ToArray());
   }
 
   static int ReadWav(string path, out WAVEFORMATEX fmt, out byte[] data) {
@@ -131,11 +200,27 @@ public class TloWave {
     return -5;
   }
 
+  static bool IsCanonical(WAVEFORMATEX f) {
+    return f.wFormatTag == 1 && f.nChannels == 2 && f.nSamplesPerSec == 48000 && f.wBitsPerSample == 16;
+  }
+
   static string PlayOnDevice(int deviceIndex, WAVEFORMATEX fmt, byte[] data) {
+    bool canonical = IsCanonical(fmt);
     IntPtr hwo;
-    uint uid = deviceIndex < 0 ? 0xFFFFFFFFu : (uint)deviceIndex;
-    int r = waveOutOpen(out hwo, uid, ref fmt, IntPtr.Zero, IntPtr.Zero, 0);
-    if (r != 0) return "openErr=" + r;
+    bool temporary = false;
+
+    if (canonical) {
+      int err;
+      hwo = GetHandle(deviceIndex, out err);
+      if (hwo == IntPtr.Zero) return "openErr=" + err;
+    } else {
+      // Format tak terduga: buka handle sementara (jarang dipakai).
+      uint uid = deviceIndex < 0 ? 0xFFFFFFFFu : (uint)deviceIndex;
+      int r0 = waveOutOpen(out hwo, uid, ref fmt, IntPtr.Zero, IntPtr.Zero, 0);
+      if (r0 != 0) return "openErr=" + r0;
+      temporary = true;
+    }
+
     try {
       IntPtr pData = Marshal.AllocHGlobal(data.Length);
       try {
@@ -146,16 +231,20 @@ public class TloWave {
         IntPtr pHdr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WAVEHDR)));
         try {
           Marshal.StructureToPtr(hdr, pHdr, false);
-          r = waveOutPrepareHeader(hwo, pHdr, Marshal.SizeOf(typeof(WAVEHDR)));
+          int r = waveOutPrepareHeader(hwo, pHdr, Marshal.SizeOf(typeof(WAVEHDR)));
           if (r != 0) return "prepareErr=" + r;
           r = waveOutWrite(hwo, pHdr, Marshal.SizeOf(typeof(WAVEHDR)));
-          if (r != 0) return "writeErr=" + r;
+          if (r != 0) {
+            if (canonical) DropHandle(deviceIndex);
+            return "writeErr=" + r;
+          }
+          Console.WriteLine("[play] start idx=" + deviceIndex + " " + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
           long limit = (long)(data.Length / (double)Math.Max(1, fmt.nAvgBytesPerSec) * 1000) + 4000;
           var sw = System.Diagnostics.Stopwatch.StartNew();
           while (sw.ElapsedMilliseconds < limit) {
             WAVEHDR cur = (WAVEHDR)Marshal.PtrToStructure(pHdr, typeof(WAVEHDR));
             if ((cur.dwFlags & WHDR_DONE) != 0) break;
-            Thread.Sleep(15);
+            Thread.Sleep(5);
           }
           waveOutUnprepareHeader(hwo, pHdr, Marshal.SizeOf(typeof(WAVEHDR)));
           return "ok idx=" + deviceIndex;
@@ -166,8 +255,10 @@ public class TloWave {
         Marshal.FreeHGlobal(pData);
       }
     } finally {
-      waveOutReset(hwo);
-      waveOutClose(hwo);
+      if (temporary) {
+        waveOutReset(hwo);
+        waveOutClose(hwo);
+      }
     }
   }
 
@@ -180,19 +271,31 @@ public class TloWave {
     int idx = FindDevice(deviceMatch);
     if (idx == -2) return "deviceNotFound=" + deviceMatch;
 
-    var results = new List<string>();
-    results.Add("target:" + PlayOnDevice(idx, fmt, data));
-    if (alsoDefault && idx != -1) results.Add("monitor:" + PlayOnDevice(-1, fmt, data));
-    return string.Join(" | ", results.ToArray());
+    // Monitor jalan paralel dengan target, bukan setelahnya.
+    string monitorRes = null;
+    Thread mon = null;
+    if (alsoDefault && idx != -1) {
+      mon = new Thread(() => {
+        try { monitorRes = "monitor:" + PlayOnDevice(-1, fmt, data); }
+        catch (Exception ex) { monitorRes = "monitor:err " + ex.Message; }
+      });
+      mon.IsBackground = true;
+      mon.Start();
+    }
+
+    string targetRes = "target:" + PlayOnDevice(idx, fmt, data);
+    if (mon != null) { try { mon.Join(); } catch (Exception) {} }
+    return monitorRes == null ? targetRes : targetRes + " | " + monitorRes;
   }
 
   public static void PlayAsync(string path, string deviceMatch, bool alsoDefault) {
     string key = string.IsNullOrEmpty(deviceMatch) ? "DEFAULT" : deviceMatch.Trim().ToLowerInvariant();
+    Console.WriteLine("[play] recv " + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     var t = new Thread(() => {
       try {
         lock (LockFor(key)) {
           string res = Play(path, deviceMatch, alsoDefault);
-          Console.WriteLine("[play] " + res + " :: " + System.IO.Path.GetFileName(path));
+          Console.WriteLine("[play] done " + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + " " + res + " :: " + System.IO.Path.GetFileName(path));
         }
       } catch (Exception ex) {
         Console.WriteLine("[play] error: " + ex.Message);
@@ -223,10 +326,20 @@ while ($true) {
   if ($line -eq 'LIST') { [TloWave]::ListDevices(); continue }
 
   $parts = $line.Split('|')
-  if ($parts[0] -ne 'PLAY' -or $parts.Count -lt 2) {
+  $cmd = $parts[0]
+
+  if ($cmd -eq 'WARM' -and $parts.Count -ge 2) {
+    $target = $parts[1]
+    $monitor = if ($parts.Count -ge 3) { $parts[2] -eq '1' } else { $false }
+    Write-Output ('[warm] ' + [TloWave]::Warm($target, $monitor))
+    continue
+  }
+
+  if ($cmd -ne 'PLAY' -or $parts.Count -lt 2) {
     Write-Output ('[player] unknown command: ' + $line)
     continue
   }
+
   $wavPath = $parts[1]
   $target = if ($parts.Count -ge 3) { $parts[2] } else { '' }
   $monitor = if ($parts.Count -ge 4) { $parts[3] -eq '1' } else { $false }
@@ -238,4 +351,5 @@ while ($true) {
   [TloWave]::PlayAsync($wavPath, $target, $monitor)
 }
 
+[TloWave]::CloseAll()
 Write-Output '[player] bye'

@@ -122,6 +122,7 @@ async function init() {
   }
   renderSoundList();
   listAudioOutputs();
+  warmSoundCache();
 }
 
 function updateHpUrl(ip, port) {
@@ -432,9 +433,11 @@ if (api) {
   // bisa memilih device. setSinkId di Electron ini resolve tapi tidak
   // benar-benar memindah device, jadi tidak dipakai lagi.
   function encodeWav(audioBuffer, volume) {
-    const channels = Math.min(2, audioBuffer.numberOfChannels);
+    // Selalu stereo 48 kHz 16-bit: format ini yang di-cache pemutar native
+    // (handle device persisten), jadi tidak ada buka-device tiap play.
     const frames = audioBuffer.length;
     const sampleRate = audioBuffer.sampleRate;
+    const channels = 2;
     const bytesPerFrame = channels * 2;
     const out = new ArrayBuffer(44 + frames * bytesPerFrame);
     const view = new DataView(out);
@@ -452,8 +455,9 @@ if (api) {
     view.setUint16(34, 16, true);
     w(36, 'data');
     view.setUint32(40, frames * bytesPerFrame, true);
-    const chans = [];
-    for (let c = 0; c < channels; c++) chans.push(audioBuffer.getChannelData(c));
+    const ch0 = audioBuffer.getChannelData(0);
+    const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
+    const chans = [ch0, ch1];
     const vol = Math.max(0, Math.min(1, Number(volume) || 0));
     let o = 44;
     for (let i = 0; i < frames; i++) {
@@ -467,22 +471,75 @@ if (api) {
     return new Uint8Array(out);
   }
 
-  async function playUrlNative(url) {
+  let sharedCtx = null;
+  const decodedCache = new Map();
+  const wavCache = new Map();
+
+  function getAudioCtx() {
+    if (!sharedCtx) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      // Paksa 48 kHz supaya hasil decode langsung cocok dengan format
+      // yang di-cache pemutar native.
+      try { sharedCtx = new Ctx({ sampleRate: 48000 }); } catch (e) { sharedCtx = new Ctx(); }
+    }
+    if (sharedCtx.state === 'suspended') sharedCtx.resume().catch(() => {});
+    return sharedCtx;
+  }
+
+  async function getDecoded(url) {
+    if (decodedCache.has(url)) return decodedCache.get(url);
     const res = await fetch(url);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const raw = await res.arrayBuffer();
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    const ctx = new Ctx();
-    let decoded;
-    try {
-      decoded = await ctx.decodeAudioData(raw);
-    } finally {
-      try { await ctx.close(); } catch (e) {}
-    }
+    const buf = await getAudioCtx().decodeAudioData(raw);
+    if (decodedCache.size > 40) decodedCache.clear();
+    decodedCache.set(url, buf);
+    return buf;
+  }
+
+  function getWav(url, decoded) {
+    const key = url + '|' + currentVolume;
+    if (wavCache.has(key)) return wavCache.get(key);
     const wav = encodeWav(decoded, currentVolume);
+    if (wavCache.size > 60) wavCache.clear();
+    wavCache.set(key, wav);
+    return wav;
+  }
+
+  function audioUrlFor(file) {
+    const port = (config && config.soundboard && config.soundboard.port) || 8080;
+    return `http://127.0.0.1:${port}/audio/${encodeURIComponent(file)}`;
+  }
+
+  // Pre-decode + pre-encode semua sound yang sudah dimapping, biar tekan pertama
+  // tidak nunggu fetch/decode. Dijalankan setelah UI siap.
+  function warmSoundCache() {
+    const map = (config && config.soundboard && config.soundboard.map) || {};
+    const files = Array.from(new Set(Object.values(map).filter(Boolean)));
+    if (!files.length) return;
+    setTimeout(async () => {
+      for (const f of files) {
+        try {
+          const url = audioUrlFor(f);
+          const decoded = await getDecoded(url);
+          getWav(url, decoded);
+        } catch (e) {}
+      }
+      console.log('[audio] cache siap:', files.length, 'file');
+    }, 400);
+  }
+
+  async function playUrlNative(url) {
+    const t0 = performance.now();
+    const decoded = await getDecoded(url);
+    const t1 = performance.now();
+    const wav = getWav(url, decoded);
     // Pemutar native mencocokkan potongan nama device waveOut (tanpa "(...)").
     const target = String(currentSinkLabel || '').split(' (')[0].trim();
+    const t2 = performance.now();
     const r = await api.playWav({ bytes: wav, target, monitor: currentMonitor });
+    const t3 = performance.now();
+    console.log(`[audio] timing fetch/decode=${(t1 - t0).toFixed(0)}ms encode=${(t2 - t1).toFixed(0)}ms ipc=${(t3 - t2).toFixed(0)}ms`);
     if (!r || !r.ok) throw new Error((r && r.error) || 'native-failed');
     return true;
   }
@@ -610,6 +667,7 @@ if (api) {
       if (volSlider) volSlider.value = pct;
       if (volVal) volVal.textContent = pct;
       if (audioEl) audioEl.volume = currentVolume;
+      wavCache.clear();
     });
   }
   if (api.onBind) {
