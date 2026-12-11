@@ -330,12 +330,56 @@ async function startTikTok() {
 
 const SOUND_EXTENSIONS = ['.mp3', '.wav', '.ogg', '.m4a', '.flac', '.mp4'];
 
+// Nama file bisa mengandung emoji/karakter non-ASCII. Kalau config tersimpan
+// dalam encoding berbeda (mojibake seperti "ðŸ¥¶"), pencocokan persis gagal.
+// Cocokkan juga dengan membandingkan versi ASCII-nya.
+function stripNonAscii(s) {
+  return String(s == null ? '' : s).replace(/[^\x20-\x7E]/g, '');
+}
+
+function findSoundFileLoose(wantedBase) {
+  let files = [];
+  try { files = fs.readdirSync(config.soundboard.dir); } catch (e) { return null; }
+  const wanted = String(wantedBase || '');
+  const wantedLower = wanted.toLowerCase();
+
+  const exact = files.find((f) => f.toLowerCase() === wantedLower);
+  if (exact) return path.join(config.soundboard.dir, exact);
+
+  const wantedAscii = stripNonAscii(wanted).toLowerCase();
+  if (wantedAscii) {
+    const byAscii = files.find((f) => stripNonAscii(f).toLowerCase() === wantedAscii);
+    if (byAscii) return path.join(config.soundboard.dir, byAscii);
+  }
+
+  // Cadangan: samakan bagian ASCII sebelum karakter non-ASCII pertama.
+  const head = wanted.split(/[^\x20-\x7E]/)[0].toLowerCase();
+  if (head && head.length >= 6) {
+    const byHead = files.find((f) => {
+      const ext = path.extname(f).toLowerCase();
+      return SOUND_EXTENSIONS.includes(ext) && f.toLowerCase().startsWith(head);
+    });
+    if (byHead) return path.join(config.soundboard.dir, byHead);
+  }
+  return null;
+}
+
 function resolveSoundPath(key) {
   const map = config.soundboard.map || {};
   const custom = map[key];
   if (custom) {
     const p = path.isAbsolute(custom) ? custom : path.join(config.soundboard.dir, custom);
     if (fs.existsSync(p)) return p;
+    // Nama di config tidak cocok persis (emoji/mojibake) -> cari file sebenarnya.
+    const loose = findSoundFileLoose(path.basename(custom));
+    if (loose) {
+      try {
+        config.soundboard.map[key] = path.basename(loose);
+        saveConfig();
+        console.log(`[soundboard] perbaiki nama file untuk ${key}: ${path.basename(loose)}`);
+      } catch (e) {}
+      return loose;
+    }
   }
   for (const ext of SOUND_EXTENSIONS) {
     const p = path.join(config.soundboard.dir, `${key}${ext}`);
